@@ -320,7 +320,39 @@ function useTheme() {
   return { preference, setPreference };
 }
 
+function useIosInputZoomGuard() {
+  useEffect(() => {
+    const isIOS =
+      /iPad|iPhone|iPod/.test(window.navigator.userAgent) ||
+      (window.navigator.platform === "MacIntel" &&
+        window.navigator.maxTouchPoints > 1);
+
+    if (!isIOS) return;
+
+    const viewport = document.querySelector<HTMLMetaElement>(
+      'meta[name="viewport"]',
+    );
+    if (!viewport) return;
+
+    const originalContent = viewport.content;
+    const withoutMaximumScale = originalContent
+      .split(",")
+      .map((part) => part.trim())
+      .filter((part) => !part.startsWith("maximum-scale"))
+      .join(", ");
+
+    // O WebKit do iOS usa este limite para não ampliar campos ao receber foco.
+    // Desde o iOS 10, gestos de pinça continuam disponíveis ao usuário.
+    viewport.content = `${withoutMaximumScale}, maximum-scale=1`;
+
+    return () => {
+      viewport.content = originalContent;
+    };
+  }, []);
+}
+
 export default function AlocaApp() {
+  useIosInputZoomGuard();
   const reduceMotion = useReducedMotion();
   const { preference, setPreference } = useTheme();
   const [hydrated, setHydrated] = useState(false);

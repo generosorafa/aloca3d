@@ -89,9 +89,11 @@ test("ships the complete local MVP without starter artifacts", async () => {
   assert.match(css, /prefers-reduced-motion:\s*reduce/);
   assert.match(
     css,
-    /@media \(max-width: 700px\)[\s\S]*?\.currency-control input,[\s\S]*?\.search-field input \{[\s\S]*?font-size: 16px;/,
+    /@media \(max-width: 700px\)[\s\S]*?\.currency-control input,[\s\S]*?\.search-field input \{[\s\S]*?font-size: 17px;/,
   );
   assert.doesNotMatch(layout, /maximumScale|userScalable/);
+  assert.match(app, /function useIosInputZoomGuard\(\)/);
+  assert.match(app, /maximum-scale=1/);
   assert.match(firebaseClient, /getRedirectResult\(auth\)/);
   assert.match(firebaseClient, /browserLocalPersistence/);
   assert.match(
