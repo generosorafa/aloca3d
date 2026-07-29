@@ -2466,6 +2466,14 @@ label.file-button:focus-within {
     background: var(--canvas);
   }
 
+  .field input,
+  .field select,
+  .field textarea,
+  .currency-control input,
+  .search-field input {
+    font-size: 16px;
+  }
+
   .app-shell {
     display: block;
   }
