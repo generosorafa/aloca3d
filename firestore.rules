@@ -1,0 +1,117 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isOwner(userId) {
+      return request.auth != null
+        && request.auth.uid == userId
+        && request.auth.uid == "REPLACE_WITH_OWNER_UID";
+    }
+
+    function hasValidAllocations(data) {
+      return data.allocations is map
+        && data.allocations.keys().hasOnly([
+          "filament",
+          "energy",
+          "maintenance",
+          "technicalReserve",
+          "supplies",
+          "taxes",
+          "compensation",
+          "freeCash"
+        ])
+        && data.allocations.filament is int
+        && data.allocations.energy is int
+        && data.allocations.maintenance is int
+        && data.allocations.technicalReserve is int
+        && data.allocations.supplies is int
+        && data.allocations.taxes is int
+        && data.allocations.compensation is int
+        && data.allocations.freeCash is int;
+    }
+
+    function allocationTotal(data) {
+      return data.allocations.filament
+        + data.allocations.energy
+        + data.allocations.maintenance
+        + data.allocations.technicalReserve
+        + data.allocations.supplies
+        + data.allocations.taxes
+        + data.allocations.compensation
+        + data.allocations.freeCash;
+    }
+
+    function isValidEntry(data) {
+      return data.kind == "entry"
+        && data.units is int
+        && data.units >= 1
+        && data.allocations.filament >= 0
+        && data.allocations.energy >= 0
+        && data.allocations.maintenance >= 0
+        && data.allocations.technicalReserve >= 0
+        && data.allocations.supplies >= 0
+        && data.allocations.taxes >= 0
+        && data.allocations.compensation >= 0
+        && data.allocations.freeCash >= 0
+        && allocationTotal(data) > 0;
+    }
+
+    function isValidWithdrawal(data) {
+      return data.kind == "withdrawal"
+        && !("units" in data)
+        && data.allocations.filament <= 0
+        && data.allocations.energy <= 0
+        && data.allocations.maintenance <= 0
+        && data.allocations.technicalReserve <= 0
+        && data.allocations.supplies <= 0
+        && data.allocations.taxes <= 0
+        && data.allocations.compensation <= 0
+        && data.allocations.freeCash <= 0
+        && allocationTotal(data) < 0;
+    }
+
+    function hasValidTransaction(data, transactionId) {
+      return data.keys().hasOnly([
+          "id",
+          "kind",
+          "date",
+          "reference",
+          "units",
+          "note",
+          "allocations",
+          "createdAt",
+          "updatedAt",
+          "revisions"
+        ])
+        && data.id == transactionId
+        && (data.kind == "entry" || data.kind == "withdrawal")
+        && data.date is string
+        && data.date.size() == 10
+        && data.reference is string
+        && data.reference.size() > 0
+        && data.reference.size() <= 100
+        && (!("note" in data)
+          || (data.note is string && data.note.size() <= 240))
+        && data.createdAt is string
+        && data.updatedAt is string
+        && data.revisions is list
+        && data.revisions.size() <= 100
+        && hasValidAllocations(data)
+        && (isValidEntry(data) || isValidWithdrawal(data));
+    }
+
+    match /users/{userId} {
+      allow read, write: if false;
+
+      match /transactions/{transactionId} {
+        allow read, delete: if isOwner(userId);
+        allow create, update: if isOwner(userId)
+          && hasValidTransaction(request.resource.data, transactionId);
+      }
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
