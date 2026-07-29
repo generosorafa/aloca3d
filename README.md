@@ -11,7 +11,11 @@ remuneração e caixa livre.
 
 ## Estado atual
 
-O MVP possui dois modos:
+O MVP está publicado em [aloca3d.web.app](https://aloca3d.web.app) no projeto
+Firebase `aloca3d`. O acesso online está liberado exclusivamente para a conta
+Google proprietária validada nas regras do Firestore.
+
+O aplicativo possui dois modos:
 
 - **Local:** funciona sem credenciais, guarda os registros no navegador e deixa
   todo o fluxo disponível para desenvolvimento.
@@ -52,15 +56,15 @@ Sem um arquivo `.env.local`, o projeto entra automaticamente na prévia local.
 
 ## Configuração Firebase
 
-1. Crie um projeto no Firebase no plano gratuito Spark.
-2. Adicione um aplicativo Web.
-3. Ative **Authentication → Google**.
-4. Crie o banco **Cloud Firestore**.
-5. Copie `.env.example` para `.env.local` e preencha os identificadores
-   fornecidos pelo Firebase.
-6. Faça login no Aloca3D uma vez. A tela protegida mostrará o UID da conta.
-7. Substitua `REPLACE_WITH_OWNER_UID` em `firestore.rules` pelo UID exato.
-8. Publique as regras e o Hosting:
+O projeto de produção usa o plano gratuito Spark, Authentication com Google,
+Firestore Standard em `southamerica-east1` e Firebase Hosting. Para configurar
+outro ambiente:
+
+1. Copie `.env.example` para `.env.local` e preencha os identificadores
+   fornecidos pelo aplicativo Web do Firebase.
+2. Ative o provedor Google e crie o Cloud Firestore em modo de produção.
+3. Troque o UID proprietário em `firestore.rules`.
+4. Publique as regras e o Hosting:
 
 ```bash
 npm run build

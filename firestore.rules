@@ -5,7 +5,7 @@ service cloud.firestore {
     function isOwner(userId) {
       return request.auth != null
         && request.auth.uid == userId
-        && request.auth.uid == "REPLACE_WITH_OWNER_UID";
+        && request.auth.uid == "RZ9JtC0ANDMDr8sIyTl2MCTrQwl1";
     }
 
     function hasValidAllocations(data) {

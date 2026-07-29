@@ -77,7 +77,11 @@ test("ships the complete local MVP without starter artifacts", async () => {
   assert.match(app, /AccessPending/);
   assert.match(packageJson, /"firebase"/);
   assert.match(css, /prefers-reduced-motion:\s*reduce/);
-  assert.match(rules, /request\.auth\.uid == "REPLACE_WITH_OWNER_UID"/);
+  assert.match(
+    rules,
+    /request\.auth\.uid == "RZ9JtC0ANDMDr8sIyTl2MCTrQwl1"/,
+  );
+  assert.doesNotMatch(rules, /REPLACE_WITH_OWNER_UID/);
   assert.match(rules, /allocationTotal\(data\) < 0/);
   assert.match(staticIndex, /<title>Aloca3D — Cada real no lugar certo<\/title>/i);
 
