@@ -64,6 +64,7 @@ export function observeAuth(
         auth,
         authModule.browserLocalPersistence,
       );
+      await authModule.getRedirectResult(auth);
       if (disposed) return;
       unsubscribe = authModule.onAuthStateChanged(auth, onUser, onError);
     })
@@ -82,6 +83,7 @@ export async function signInWithGoogle() {
   ]);
   const provider = new authModule.GoogleAuthProvider();
   provider.setCustomParameters({ prompt: "select_account" });
+  await authModule.setPersistence(auth, authModule.browserLocalPersistence);
 
   const prefersRedirect =
     window.matchMedia("(max-width: 720px)").matches ||

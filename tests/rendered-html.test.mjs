@@ -40,13 +40,23 @@ test("server-renders the Aloca3D shell and product metadata", async () => {
 });
 
 test("ships the complete local MVP without starter artifacts", async () => {
-  const [page, layout, app, css, packageJson, rules, staticIndex] =
+  const [
+    page,
+    layout,
+    app,
+    css,
+    packageJson,
+    firebaseClient,
+    rules,
+    staticIndex,
+  ] =
     await Promise.all([
     readFile(new URL("../app/page.tsx", import.meta.url), "utf8"),
     readFile(new URL("../app/layout.tsx", import.meta.url), "utf8"),
     readFile(new URL("../app/AlocaApp.tsx", import.meta.url), "utf8"),
     readFile(new URL("../app/globals.css", import.meta.url), "utf8"),
     readFile(new URL("../package.json", import.meta.url), "utf8"),
+    readFile(new URL("../lib/firebase.ts", import.meta.url), "utf8"),
     readFile(new URL("../firestore.rules", import.meta.url), "utf8"),
     readFile(new URL("../dist/client/index.html", import.meta.url), "utf8"),
   ]);
@@ -77,6 +87,8 @@ test("ships the complete local MVP without starter artifacts", async () => {
   assert.match(app, /AccessPending/);
   assert.match(packageJson, /"firebase"/);
   assert.match(css, /prefers-reduced-motion:\s*reduce/);
+  assert.match(firebaseClient, /getRedirectResult\(auth\)/);
+  assert.match(firebaseClient, /browserLocalPersistence/);
   assert.match(
     rules,
     /request\.auth\.uid == "RZ9JtC0ANDMDr8sIyTl2MCTrQwl1"/,

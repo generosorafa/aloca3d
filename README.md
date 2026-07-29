@@ -63,8 +63,14 @@ outro ambiente:
 1. Copie `.env.example` para `.env.local` e preencha os identificadores
    fornecidos pelo aplicativo Web do Firebase.
 2. Ative o provedor Google e crie o Cloud Firestore em modo de produção.
-3. Troque o UID proprietário em `firestore.rules`.
-4. Publique as regras e o Hosting:
+3. No Firebase Hosting, use o próprio domínio publicado como
+   `NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN` (por exemplo, `projeto.web.app`).
+4. No cliente OAuth do Google, autorize a origem `https://projeto.web.app` e o
+   redirecionamento `https://projeto.web.app/__/auth/handler`. Isso mantém o
+   retorno do login no mesmo domínio e evita falhas em navegadores móveis que
+   bloqueiam armazenamento de terceiros.
+5. Troque o UID proprietário em `firestore.rules`.
+6. Publique as regras e o Hosting:
 
 ```bash
 npm run build
