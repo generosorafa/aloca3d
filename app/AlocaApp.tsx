@@ -40,8 +40,19 @@ import {
   type ReactNode,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
+import {
+  isFirebaseConfigured,
+  observeAuth,
+  observeLedger,
+  replaceLedger,
+  saveLedgerTransaction,
+  signInWithGoogle,
+  signOutFromGoogle,
+  type FirebaseUser,
+} from "../lib/firebase";
 
 type BucketId =
   | "filament"
@@ -57,6 +68,14 @@ type AllocationMap = Record<BucketId, number>;
 type ThemePreference = "system" | "light" | "dark";
 type AppView = "dashboard" | "history" | "settings";
 type TransactionKind = "entry" | "withdrawal";
+type SyncStatus =
+  | "local"
+  | "auth-loading"
+  | "signed-out"
+  | "syncing"
+  | "ready"
+  | "pending-access"
+  | "error";
 
 type TransactionSnapshot = {
   kind: TransactionKind;
@@ -301,13 +320,55 @@ function useTheme() {
   return { preference, setPreference };
 }
 
+function useIosInputZoomGuard() {
+  useEffect(() => {
+    const isIOS =
+      /iPad|iPhone|iPod/.test(window.navigator.userAgent) ||
+      (window.navigator.platform === "MacIntel" &&
+        window.navigator.maxTouchPoints > 1);
+
+    if (!isIOS) return;
+
+    const viewport = document.querySelector<HTMLMetaElement>(
+      'meta[name="viewport"]',
+    );
+    if (!viewport) return;
+
+    const originalContent = viewport.content;
+    const withoutMaximumScale = originalContent
+      .split(",")
+      .map((part) => part.trim())
+      .filter((part) => !part.startsWith("maximum-scale"))
+      .join(", ");
+
+    // O WebKit do iOS usa este limite para não ampliar campos ao receber foco.
+    // Desde o iOS 10, gestos de pinça continuam disponíveis ao usuário.
+    viewport.content = `${withoutMaximumScale}, maximum-scale=1`;
+
+    return () => {
+      viewport.content = originalContent;
+    };
+  }, []);
+}
+
 export default function AlocaApp() {
+  useIosInputZoomGuard();
   const reduceMotion = useReducedMotion();
   const { preference, setPreference } = useTheme();
   const [hydrated, setHydrated] = useState(false);
   const [signedIn, setSignedIn] = useState(false);
+  const [authUser, setAuthUser] = useState<FirebaseUser | null>(null);
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>(
+    isFirebaseConfigured ? "auth-loading" : "local",
+  );
+  const [authError, setAuthError] = useState("");
   const [view, setView] = useState<AppView>("dashboard");
   const [transactions, setTransactions] = useState<LedgerTransaction[]>([]);
+  const localSeed = useRef<LedgerTransaction[]>([]);
+  const [migrationAvailable, setMigrationAvailable] = useState(false);
+  const [migrationCount, setMigrationCount] = useState(0);
+  const [migrationDismissed, setMigrationDismissed] = useState(false);
+  const [migrationRunning, setMigrationRunning] = useState(false);
   const [modal, setModal] = useState<
     | { kind: "entry"; editingId?: string }
     | { kind: "withdrawal"; editingId?: string }
@@ -322,24 +383,78 @@ export default function AlocaApp() {
       if (stored) {
         const parsed = JSON.parse(stored);
         if (Array.isArray(parsed)) {
-          // O livro-caixa local só existe depois que o navegador hidrata.
-          // eslint-disable-next-line react-hooks/set-state-in-effect
-          setTransactions(parsed.filter(isLedgerTransaction));
+          localSeed.current = parsed.filter(isLedgerTransaction);
+          if (!isFirebaseConfigured) {
+            // O livro-caixa local só existe depois que o navegador hidrata.
+            setTransactions(localSeed.current);
+          }
         }
       }
-      setSignedIn(window.localStorage.getItem(SESSION_KEY) === "active");
       setLastBackup(window.localStorage.getItem(BACKUP_KEY));
+
+      if (!isFirebaseConfigured) {
+        setSignedIn(window.localStorage.getItem(SESSION_KEY) === "active");
+        setHydrated(true);
+      }
     } catch {
       setTransactions([]);
-    } finally {
-      setHydrated(true);
+      if (!isFirebaseConfigured) setHydrated(true);
     }
+
+    if (!isFirebaseConfigured) return;
+
+    return observeAuth(
+      (user) => {
+        setAuthUser(user);
+        setSignedIn(Boolean(user));
+        setSyncStatus(user ? "syncing" : "signed-out");
+        setAuthError("");
+        setHydrated(true);
+      },
+      () => {
+        setSyncStatus("error");
+        setAuthError(
+          "Não foi possível validar a sessão do Google. Tente novamente.",
+        );
+        setHydrated(true);
+      },
+    );
   }, []);
 
   useEffect(() => {
-    if (!hydrated) return;
+    if (!hydrated || isFirebaseConfigured) return;
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(transactions));
   }, [hydrated, transactions]);
+
+  useEffect(() => {
+    if (!isFirebaseConfigured || !authUser) return;
+
+    return observeLedger(
+      authUser.uid,
+      (storedTransactions) => {
+        const validTransactions =
+          storedTransactions.filter(isLedgerTransaction);
+        setTransactions(validTransactions);
+        setMigrationAvailable(
+          validTransactions.length === 0 && localSeed.current.length > 0,
+        );
+        setMigrationCount(localSeed.current.length);
+        setSyncStatus("ready");
+        setAuthError("");
+      },
+      (error) => {
+        if (error.code?.includes("permission-denied")) {
+          setSyncStatus("pending-access");
+          setAuthError("");
+          return;
+        }
+        setSyncStatus("error");
+        setAuthError(
+          "A sincronização está indisponível no momento. Seus dados não foram alterados.",
+        );
+      },
+    );
+  }, [authUser]);
 
   useEffect(() => {
     if (!toast) return;
@@ -368,15 +483,74 @@ export default function AlocaApp() {
 
   const showToast = (message: string) => setToast(message);
 
-  const handleLocalLogin = () => {
-    window.localStorage.setItem(SESSION_KEY, "active");
-    setSignedIn(true);
+  const handleLogin = async () => {
+    setAuthError("");
+    if (!isFirebaseConfigured) {
+      window.localStorage.setItem(SESSION_KEY, "active");
+      setSignedIn(true);
+      return;
+    }
+
+    try {
+      await signInWithGoogle();
+    } catch (error) {
+      const code =
+        error && typeof error === "object" && "code" in error
+          ? String(error.code)
+          : "";
+      if (code.includes("popup-closed-by-user")) return;
+      setAuthError(
+        code.includes("unauthorized-domain")
+          ? "Este endereço ainda não foi autorizado no Firebase."
+          : "Não foi possível entrar com o Google. Tente novamente.",
+      );
+    }
   };
 
-  const handleSignOut = () => {
-    window.localStorage.removeItem(SESSION_KEY);
-    setSignedIn(false);
+  const handleSignOut = async () => {
+    if (isFirebaseConfigured) {
+      await signOutFromGoogle();
+    } else {
+      window.localStorage.removeItem(SESSION_KEY);
+      setSignedIn(false);
+    }
+    setTransactions([]);
     setView("dashboard");
+  };
+
+  const persistTransaction = (
+    transaction: LedgerTransaction,
+    successMessage: string,
+  ) => {
+    if (isFirebaseConfigured) {
+      if (!authUser || syncStatus !== "ready") {
+        showToast("Aguarde a sincronização antes de registrar.");
+        return;
+      }
+      void saveLedgerTransaction(
+        authUser.uid,
+        transaction as LedgerTransaction & Record<string, unknown>,
+      )
+        .then(() => {
+          setModal(null);
+          showToast(successMessage);
+        })
+        .catch(() =>
+          showToast("Não foi possível salvar. Verifique sua conexão."),
+        );
+      return;
+    }
+
+    setTransactions((current) => {
+      const exists = current.some((item) => item.id === transaction.id);
+      return exists
+        ? current.map((item) =>
+            item.id === transaction.id ? transaction : item,
+          )
+        : [...current, transaction];
+    });
+    setModal(null);
+    showToast(successMessage);
   };
 
   const saveEntry = (
@@ -386,42 +560,44 @@ export default function AlocaApp() {
   ) => {
     const now = new Date().toISOString();
     if (editingId) {
-      setTransactions((current) =>
-        current.map((transaction) =>
-          transaction.id === editingId
-            ? {
-                ...transaction,
-                ...values,
-                kind: "entry",
-                updatedAt: now,
-                revisions: [
-                  ...transaction.revisions,
-                  {
-                    changedAt: now,
-                    reason: reason || "Correção do lançamento",
-                    previous: snapshotTransaction(transaction),
-                  },
-                ],
-              }
-            : transaction,
-        ),
+      const current = transactions.find(
+        (transaction) => transaction.id === editingId,
       );
-      showToast("Entrada corrigida e registrada no histórico.");
-    } else {
-      setTransactions((current) => [
-        ...current,
+      if (!current) {
+        showToast("Não foi possível localizar esta entrada.");
+        return;
+      }
+      persistTransaction(
         {
-          id: uid(),
-          kind: "entry",
+          ...current,
           ...values,
-          createdAt: now,
+          kind: "entry",
           updatedAt: now,
-          revisions: [],
+          revisions: [
+            ...current.revisions,
+            {
+              changedAt: now,
+              reason: reason || "Correção do lançamento",
+              previous: snapshotTransaction(current),
+            },
+          ],
         },
-      ]);
-      showToast("Entrada distribuída entre os caixas.");
+        "Entrada corrigida e registrada no histórico.",
+      );
+      return;
     }
-    setModal(null);
+
+    persistTransaction(
+      {
+        id: uid(),
+        kind: "entry",
+        ...values,
+        createdAt: now,
+        updatedAt: now,
+        revisions: [],
+      },
+      "Entrada distribuída entre os caixas.",
+    );
   };
 
   const saveWithdrawal = (
@@ -431,43 +607,45 @@ export default function AlocaApp() {
   ) => {
     const now = new Date().toISOString();
     if (editingId) {
-      setTransactions((current) =>
-        current.map((transaction) =>
-          transaction.id === editingId
-            ? {
-                ...transaction,
-                ...values,
-                kind: "withdrawal",
-                units: undefined,
-                updatedAt: now,
-                revisions: [
-                  ...transaction.revisions,
-                  {
-                    changedAt: now,
-                    reason: reason || "Correção da retirada",
-                    previous: snapshotTransaction(transaction),
-                  },
-                ],
-              }
-            : transaction,
-        ),
+      const current = transactions.find(
+        (transaction) => transaction.id === editingId,
       );
-      showToast("Retirada corrigida e registrada no histórico.");
-    } else {
-      setTransactions((current) => [
-        ...current,
+      if (!current) {
+        showToast("Não foi possível localizar esta retirada.");
+        return;
+      }
+      persistTransaction(
         {
-          id: uid(),
-          kind: "withdrawal",
+          ...current,
           ...values,
-          createdAt: now,
+          kind: "withdrawal",
+          units: undefined,
           updatedAt: now,
-          revisions: [],
+          revisions: [
+            ...current.revisions,
+            {
+              changedAt: now,
+              reason: reason || "Correção da retirada",
+              previous: snapshotTransaction(current),
+            },
+          ],
         },
-      ]);
-      showToast("Retirada registrada com sucesso.");
+        "Retirada corrigida e registrada no histórico.",
+      );
+      return;
     }
-    setModal(null);
+
+    persistTransaction(
+      {
+        id: uid(),
+        kind: "withdrawal",
+        ...values,
+        createdAt: now,
+        updatedAt: now,
+        revisions: [],
+      },
+      "Retirada registrada com sucesso.",
+    );
   };
 
   const exportBackup = () => {
@@ -507,14 +685,50 @@ export default function AlocaApp() {
       if (!imported || !imported.every(isLedgerTransaction)) {
         throw new Error("invalid-backup");
       }
-      setTransactions(imported);
+      if (isFirebaseConfigured) {
+        if (!authUser || syncStatus !== "ready") {
+          throw new Error("cloud-not-ready");
+        }
+        await replaceLedger(
+          authUser.uid,
+          imported as Array<LedgerTransaction & Record<string, unknown>>,
+        );
+      } else {
+        setTransactions(imported);
+      }
       showToast("Backup restaurado e conferido.");
     } catch {
-      showToast("Não foi possível restaurar: arquivo inválido.");
+      showToast("Não foi possível restaurar este backup.");
     }
   };
 
-  if (!hydrated) {
+  const migrateLocalData = async () => {
+    if (!authUser || !localSeed.current.length) return;
+    setMigrationRunning(true);
+    try {
+      await replaceLedger(
+        authUser.uid,
+        localSeed.current as Array<
+          LedgerTransaction & Record<string, unknown>
+        >,
+      );
+      window.localStorage.removeItem(STORAGE_KEY);
+      localSeed.current = [];
+      setMigrationAvailable(false);
+      setMigrationCount(0);
+      showToast("Dados locais enviados para sua conta com segurança.");
+    } catch {
+      showToast("Não foi possível migrar agora. O backup local foi preservado.");
+    } finally {
+      setMigrationRunning(false);
+    }
+  };
+
+  if (
+    !hydrated ||
+    syncStatus === "auth-loading" ||
+    (signedIn && syncStatus === "syncing")
+  ) {
     return (
       <main className="app-loading" aria-label="Carregando Aloca3D">
         <BrandMark />
@@ -526,8 +740,30 @@ export default function AlocaApp() {
   if (!signedIn) {
     return (
       <LoginExperience
-        onLogin={handleLocalLogin}
+        onLogin={handleLogin}
         reduceMotion={Boolean(reduceMotion)}
+        cloudEnabled={isFirebaseConfigured}
+        error={authError}
+      />
+    );
+  }
+
+  if (isFirebaseConfigured && authUser && syncStatus === "pending-access") {
+    return (
+      <AccessPending
+        user={authUser}
+        onSignOut={handleSignOut}
+        onCopy={() => showToast("UID copiado para a área de transferência.")}
+      />
+    );
+  }
+
+  if (isFirebaseConfigured && syncStatus === "error") {
+    return (
+      <AccessError
+        message={authError}
+        onRetry={() => window.location.reload()}
+        onSignOut={handleSignOut}
       />
     );
   }
@@ -552,6 +788,15 @@ export default function AlocaApp() {
           onWithdrawal={() => setModal({ kind: "withdrawal" })}
           onSettings={() => setView("settings")}
         />
+
+        {migrationAvailable && !migrationDismissed && (
+          <MigrationNotice
+            count={migrationCount}
+            running={migrationRunning}
+            onMigrate={migrateLocalData}
+            onDismiss={() => setMigrationDismissed(true)}
+          />
+        )}
 
         <AnimatePresence mode="wait">
           <motion.div
@@ -591,6 +836,8 @@ export default function AlocaApp() {
                 transactionCount={transactions.length}
                 onExport={exportBackup}
                 onImport={importBackup}
+                user={authUser}
+                cloudEnabled={isFirebaseConfigured}
               />
             )}
           </motion.div>
@@ -663,9 +910,13 @@ function BrandMark({ compact = false }: { compact?: boolean }) {
 function LoginExperience({
   onLogin,
   reduceMotion,
+  cloudEnabled,
+  error,
 }: {
-  onLogin: () => void;
+  onLogin: () => void | Promise<void>;
   reduceMotion: boolean;
+  cloudEnabled: boolean;
+  error: string;
 }) {
   return (
     <main className="login-page">
@@ -714,13 +965,28 @@ function LoginExperience({
             <span className="google-g" aria-hidden="true">
               G
             </span>
-            Continuar com Google
+            {cloudEnabled ? "Continuar com Google" : "Entrar na prévia local"}
             <ChevronRight size={18} aria-hidden="true" />
           </button>
           <p className="local-preview-note">
-            <span>Prévia local</span> — o acesso real com Google será conectado
-            na etapa online.
+            {cloudEnabled ? (
+              <>
+                <span>Acesso privado</span> — somente contas autorizadas podem
+                consultar os registros.
+              </>
+            ) : (
+              <>
+                <span>Prévia local</span> — configure o Firebase para ativar o
+                acesso real com Google.
+              </>
+            )}
           </p>
+          {error && (
+            <div className="login-error" role="alert">
+              <AlertTriangle size={17} aria-hidden="true" />
+              {error}
+            </div>
+          )}
 
           <div className="trust-note">
             <Shield size={17} aria-hidden="true" />
@@ -744,6 +1010,130 @@ function LoginExperience({
         Aloca3D · Controle simples para quem transforma ideias em camadas
       </p>
     </main>
+  );
+}
+
+function AccessPending({
+  user,
+  onSignOut,
+  onCopy,
+}: {
+  user: FirebaseUser;
+  onSignOut: () => void | Promise<void>;
+  onCopy: () => void;
+}) {
+  const copyUid = async () => {
+    await navigator.clipboard.writeText(user.uid);
+    onCopy();
+  };
+
+  return (
+    <main className="access-page">
+      <section className="access-card">
+        <BrandMark />
+        <span className="access-icon">
+          <Shield size={28} aria-hidden="true" />
+        </span>
+        <p className="page-eyebrow">Proteção ativa</p>
+        <h1>Conta autenticada. Acesso aos dados ainda bloqueado.</h1>
+        <p>
+          O Google confirmou <strong>{user.email}</strong>, mas esta conta
+          ainda não foi incluída nas regras privadas do Aloca3D. Nenhum registro
+          financeiro foi exposto.
+        </p>
+        <div className="uid-panel">
+          <span>UID da conta proprietária</span>
+          <code>{user.uid}</code>
+          <button className="button secondary" type="button" onClick={copyUid}>
+            Copiar UID
+          </button>
+        </div>
+        <p className="access-helper">
+          Este código não é uma senha. Ele será usado para autorizar somente a
+          sua conta no banco de dados.
+        </p>
+        <button className="button ghost" type="button" onClick={onSignOut}>
+          <LogOut size={17} aria-hidden="true" />
+          Sair desta conta
+        </button>
+      </section>
+    </main>
+  );
+}
+
+function AccessError({
+  message,
+  onRetry,
+  onSignOut,
+}: {
+  message: string;
+  onRetry: () => void;
+  onSignOut: () => void | Promise<void>;
+}) {
+  return (
+    <main className="access-page">
+      <section className="access-card">
+        <BrandMark />
+        <span className="access-icon warning">
+          <AlertTriangle size={28} aria-hidden="true" />
+        </span>
+        <p className="page-eyebrow">Sincronização interrompida</p>
+        <h1>Seus dados não foram alterados.</h1>
+        <p>
+          {message ||
+            "Não foi possível concluir a conexão com o banco de dados."}
+        </p>
+        <div className="access-actions">
+          <button className="button primary" type="button" onClick={onRetry}>
+            Tentar novamente
+          </button>
+          <button className="button ghost" type="button" onClick={onSignOut}>
+            Sair
+          </button>
+        </div>
+      </section>
+    </main>
+  );
+}
+
+function MigrationNotice({
+  count,
+  running,
+  onMigrate,
+  onDismiss,
+}: {
+  count: number;
+  running: boolean;
+  onMigrate: () => void | Promise<void>;
+  onDismiss: () => void;
+}) {
+  return (
+    <section className="migration-notice" aria-labelledby="migration-title">
+      <span className="migration-icon">
+        <ArchiveRestore size={20} aria-hidden="true" />
+      </span>
+      <div>
+        <h2 id="migration-title">Dados da prévia local encontrados</h2>
+        <p>
+          {count} {count === 1 ? "movimentação pode" : "movimentações podem"} ser
+          enviada{count === 1 ? "" : "s"} para sua conta. Nada será enviado sem
+          sua confirmação.
+        </p>
+      </div>
+      <div className="migration-actions">
+        <button
+          className="button primary"
+          type="button"
+          onClick={onMigrate}
+          disabled={running}
+        >
+          {running ? "Migrando..." : "Migrar agora"}
+        </button>
+        <button className="button ghost" type="button" onClick={onDismiss}>
+          Agora não
+        </button>
+      </div>
+    </section>
   );
 }
 
@@ -1359,6 +1749,8 @@ function SettingsView({
   transactionCount,
   onExport,
   onImport,
+  user,
+  cloudEnabled,
 }: {
   preference: ThemePreference;
   setPreference: (preference: ThemePreference) => void;
@@ -1366,6 +1758,8 @@ function SettingsView({
   transactionCount: number;
   onExport: () => void;
   onImport: (event: ChangeEvent<HTMLInputElement>) => void;
+  user: FirebaseUser | null;
+  cloudEnabled: boolean;
 }) {
   const themeOptions: {
     id: ThemePreference;
@@ -1427,13 +1821,15 @@ function SettingsView({
           </span>
           <div>
             <h2>Backup e restauração</h2>
-            <p>Proteja seus registros locais com uma cópia completa.</p>
+            <p>Proteja seus registros com uma cópia completa em JSON.</p>
           </div>
         </div>
         <div className="backup-panel">
           <div>
             <span className="backup-count">{transactionCount}</span>
-            <p>movimentações salvas neste dispositivo</p>
+            <p>
+              movimentações salvas {cloudEnabled ? "na sua conta" : "neste dispositivo"}
+            </p>
             <small>
               {lastBackup
                 ? `Último backup em ${new Date(lastBackup).toLocaleString(
@@ -1466,13 +1862,26 @@ function SettingsView({
 
       <section className="settings-card account-card">
         <div className="settings-heading">
-          <span className="account-avatar">RG</span>
+          <span className="account-avatar">
+            {user?.displayName
+              ?.split(" ")
+              .slice(0, 2)
+              .map((part) => part[0])
+              .join("")
+              .toUpperCase() || "RG"}
+          </span>
           <div>
-            <h2>Rafael · ambiente local</h2>
-            <p>O acesso restrito com Google será conectado na etapa online.</p>
+            <h2>{user?.displayName || "Rafael · ambiente local"}</h2>
+            <p>
+              {user
+                ? `${user.email} · dados sincronizados com segurança`
+                : "Prévia local sem sincronização em nuvem."}
+            </p>
           </div>
         </div>
-        <span className="local-badge">Prévia local</span>
+        <span className="local-badge">
+          {user ? "Google conectado" : "Prévia local"}
+        </span>
       </section>
     </div>
   );
